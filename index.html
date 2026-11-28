@@ -48,7 +48,9 @@ header .sub{font-size:12px;opacity:.85;margin-top:2px;}
 .ingRow input,.ingRow select{padding:7px 8px;border:1px solid var(--line);border-radius:6px;font-size:13px;}
 .ingRow button{flex:none;border:none;background:none;color:var(--bad);font-size:16px;padding:0 4px;cursor:pointer;}
 .ingCost{font-size:11px;color:var(--sub);width:56px;text-align:right;flex:none;}
-#addIngBtn{margin:4px 0 14px;padding:8px 12px;border:1px dashed var(--line);background:none;border-radius:8px;font-size:13px;color:var(--accent);cursor:pointer;}
+#addIngBtn,#newMaterialBtn{margin:4px 6px 14px 0;padding:8px 12px;border:1px dashed var(--line);background:none;border-radius:8px;font-size:13px;color:var(--accent);cursor:pointer;}
+#newMaterialPanel{border:1px solid var(--line);border-radius:10px;padding:10px;margin:-6px 0 14px;background:#faf7ee;}
+#newMaterialPanel .ingRow input,#newMaterialPanel .ingRow select{flex:1 1 0;min-width:0;}
 textarea#noteInput{width:100%;min-height:50px;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:13px;}
 .summaryBox{display:flex;gap:10px;margin:12px 0;background:#f7f3ea;border-radius:10px;padding:10px;}
 .summaryBox div{flex:1;text-align:center;}
@@ -87,6 +89,26 @@ textarea#noteInput{width:100%;min-height:50px;padding:8px;border:1px solid var(-
 <div class="warnBox" id="mWarn" hidden></div>
 <div id="ingList"></div>
 <button type="button" id="addIngBtn">＋ 材料を追加</button>
+<button type="button" id="newMaterialBtn">🥬 新しい食材をマスターに登録</button>
+<div id="newMaterialPanel" hidden>
+ <div class="ingRow"><input type="text" id="nmName" placeholder="食材名"></div>
+ <div class="ingRow">
+  <select id="nmCategory"></select>
+  <input type="text" id="nmNewCategory" placeholder="新しいカテゴリー名" hidden>
+ </div>
+ <div class="ingRow"><input type="text" id="nmDefaultUnit" list="unitOptions" placeholder="レシピでの既定単位(例: g)" value="g"></div>
+ <div class="ingRow">
+  <input type="text" id="nmPackQty" placeholder="仕入数量">
+  <input type="text" id="nmPackUnit" list="unitOptions" placeholder="仕入単位">
+  <input type="text" id="nmPackPrice" placeholder="仕入価格(円)">
+ </div>
+ <div class="ingRow"><input type="text" id="nmBaseUnit" list="unitOptions" placeholder="基準単位(既定単位と同じでOK)"></div>
+ <div id="nmMsg" style="font-size:12px;color:var(--bad);min-height:16px;"></div>
+ <div class="modalBtns">
+  <button type="button" id="nmCancelBtn">キャンセル</button>
+  <button type="button" id="nmSaveBtn">マスターに登録</button>
+ </div>
+</div>
 <textarea id="noteInput" placeholder="メモ(任意)"></textarea>
 <div class="summaryBox">
 <div><div class="label">原価</div><div class="val" id="mCost">—</div></div>
@@ -106,7 +128,7 @@ textarea#noteInput{width:100%;min-height:50px;padding:8px;border:1px solid var(-
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
-import {getDatabase,ref,onValue,set} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
+import {getDatabase,ref,onValue,set,runTransaction} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
 
 const firebaseConfig={
  apiKey:"AIzaSyCEO2XJn29724-W6FFB-a1avUlKQBeF8D4",
@@ -149,7 +171,31 @@ function masterNormalize(v){
  const us=Array.isArray(src.units)?src.units.map(x=>String(x??'').trim()).filter(Boolean):[...MASTER_DEFAULT_UNITS];
  return {categories,defaults,categoryOrder:order,units:us.length?us:[...MASTER_DEFAULT_UNITS],prices};
 }
+function masterEncodeForFirebase(v){
+ const m=masterNormalize(v);
+ Object.keys(m.categories).forEach(c=>{
+   if(Array.isArray(m.categories[c])&&m.categories[c].length===0){
+     m.categories[c]={__emptyCategory:true};
+   }
+ });
+ return m;
+}
 // ===== 移植ここまで =====
+
+// ===== 食材マスターへの新規登録(本アプリ独自。①と同じプロジェクトrunTransactionで安全に追記) =====
+async function addIngredientToMaster({category,name,defaultUnit,packQty,packUnit,packPrice,baseUnit}){
+ const masterRef=ref(db,'prep/ingredientMaster');
+ const result=await runTransaction(masterRef,current=>{
+   const m=masterNormalize(current);
+   if(!Array.isArray(m.categories[category]))m.categories[category]=[];
+   if(!m.categories[category].includes(name))m.categories[category].push(name);
+   if(!m.categoryOrder.includes(category))m.categoryOrder.push(category);
+   m.defaults[name]=defaultUnit;
+   m.prices[name]={packQty,packUnit,packPrice,baseUnit};
+   return masterEncodeForFirebase(m);
+ });
+ if(!result?.committed)throw new Error('食材マスターへの保存が確定しませんでした。');
+}
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const $=id=>document.getElementById(id);
@@ -330,7 +376,46 @@ $('addIngBtn').onclick=()=>{
  rows.push({name:'',qty:'',unit:'g'});
  renderIngRows(rows.length?rows:[{name:'',qty:'',unit:'g'}]);
 };
-$('closeBtn').onclick=()=>{$('modalWrap').classList.remove('open');currentCode=null;};
+function populateCategorySelect(){
+ const sel=$('nmCategory');
+ const keep=sel.value;
+ sel.innerHTML=masterRaw.categoryOrder.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')+`<option value="__new__">＋ 新しいカテゴリー</option>`;
+ if(masterRaw.categoryOrder.includes(keep))sel.value=keep;
+}
+function openNewMaterialPanel(){
+ populateCategorySelect();
+ $('nmName').value='';$('nmNewCategory').value='';$('nmNewCategory').hidden=$('nmCategory').value!=='__new__';
+ $('nmDefaultUnit').value='g';$('nmPackQty').value='';$('nmPackUnit').value='';$('nmPackPrice').value='';$('nmBaseUnit').value='';
+ $('nmMsg').textContent='';
+ $('newMaterialPanel').hidden=false;
+}
+$('newMaterialBtn').onclick=openNewMaterialPanel;
+$('nmCategory').addEventListener('change',()=>{$('nmNewCategory').hidden=$('nmCategory').value!=='__new__';});
+$('nmCancelBtn').onclick=()=>{$('newMaterialPanel').hidden=true;};
+$('nmSaveBtn').onclick=async()=>{
+ const name=$('nmName').value.trim();
+ const category=$('nmCategory').value==='__new__'?$('nmNewCategory').value.trim():$('nmCategory').value;
+ const defaultUnit=$('nmDefaultUnit').value.trim()||'g';
+ const packQty=parseQ($('nmPackQty').value);
+ const packUnit=$('nmPackUnit').value.trim();
+ const packPrice=parseQ($('nmPackPrice').value);
+ const baseUnit=$('nmBaseUnit').value.trim()||defaultUnit;
+ if(!name)return $('nmMsg').textContent='食材名を入力してください。';
+ if(!category)return $('nmMsg').textContent='カテゴリーを選択または入力してください。';
+ if(allIngredientNames().includes(name))return $('nmMsg').textContent='この食材は既にマスターに登録されています。';
+ if(packQty==null||packQty<=0)return $('nmMsg').textContent='仕入数量を入力してください。';
+ if(!packUnit)return $('nmMsg').textContent='仕入単位を入力してください。';
+ if(packPrice==null||packPrice<0)return $('nmMsg').textContent='仕入価格を入力してください。';
+ $('nmMsg').style.color='var(--sub)';$('nmMsg').textContent='登録中...';
+ try{
+   await addIngredientToMaster({category,name,defaultUnit,packQty,packUnit,packPrice,baseUnit});
+   $('newMaterialPanel').hidden=true;
+ }catch(e){
+   $('nmMsg').style.color='var(--bad)';
+   $('nmMsg').textContent='登録に失敗しました: '+e.message;
+ }
+};
+$('closeBtn').onclick=()=>{$('modalWrap').classList.remove('open');$('newMaterialPanel').hidden=true;currentCode=null;};
 $('saveBtn').onclick=async()=>{
  if(!currentCode||!window.__fb)return;
  const it=orderItems.find(i=>String(i.code)===String(currentCode));
