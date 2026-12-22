@@ -76,8 +76,14 @@ textarea#noteInput{width:100%;min-height:50px;padding:8px;border:1px solid var(-
 <option value="daily">日替わり</option>
 <option value="lunch">ランチ</option>
 </select>
+<select id="recipeFilter">
+<option value="">レシピ: すべて</option>
+<option value="missing">未登録のみ</option>
+<option value="done">登録済みのみ</option>
+</select>
 <label class="chk"><input type="checkbox" id="showHidden">非表示品も表示</label>
 </div>
+<div id="recipeProgress" class="sub"></div>
 <div id="status">読み込み中...</div>
 <div id="list"></div>
 <div id="empty" hidden>該当する品目がありません。</div>
@@ -112,7 +118,7 @@ textarea#noteInput{width:100%;min-height:50px;padding:8px;border:1px solid var(-
 <textarea id="noteInput" placeholder="メモ(任意)"></textarea>
 <div class="summaryBox">
 <div><div class="label">原価</div><div class="val" id="mCost">—</div></div>
-<div><div class="label">売価(税抜)</div><div class="val" id="mPrice">—</div></div>
+<div><div class="label" id="mPriceLabel">売価(税抜)</div><div class="val" id="mPrice">—</div></div>
 <div><div class="label">原価率</div><div class="val" id="mRate">—</div></div>
 </div>
 <div class="modalBtns">
@@ -217,6 +223,14 @@ function itemType(it){
  return 'fixed';
 }
 
+// ランチ系カテゴリーの売価は税込表示、それ以外は税抜表示(atsushi確認 2026-12-23)。
+// 原価率はどちらも税抜ベースで揃えて計算する。
+function exTaxPrice(it){
+ const p=Number(it&&it.price);
+ if(!Number.isFinite(p))return null;
+ return it&&it.isLunch ? p/1.1 : p;
+}
+
 function computeCost(code,item){
  const r=itemRecipes[code];
  if(!r||!Array.isArray(r.ingredients)||!r.ingredients.length)return {state:'missing'};
@@ -252,12 +266,21 @@ function render(){
  const q=$('searchInput').value.trim().toLowerCase();
  const cat=$('catFilter').value;
  const type=$('typeFilter').value;
+ const recipeState=$('recipeFilter').value;
  const showHidden=$('showHidden').checked;
+ const visibleAll=orderItems.filter(it=>showHidden||!it.hidden);
+ const doneCount=visibleAll.filter(it=>computeCost(it.code,it).state!=='missing').length;
+ $('recipeProgress').textContent=visibleAll.length?`レシピ登録状況: ${doneCount} / ${visibleAll.length}件`:'';
  const list=orderItems.filter(it=>{
    if(!showHidden&&it.hidden)return false;
    if(q&&!String(it.name||'').toLowerCase().includes(q))return false;
    if(cat&&it.category!==cat)return false;
    if(type&&itemType(it)!==type)return false;
+   if(recipeState){
+     const isMissing=computeCost(it.code,it).state==='missing';
+     if(recipeState==='missing'&&!isMissing)return false;
+     if(recipeState==='done'&&isMissing)return false;
+   }
    return true;
  }).sort((a,b)=>String(a.code).localeCompare(String(b.code)));
  const box=$('list');
@@ -268,7 +291,7 @@ function render(){
    let costTxt='—',rateTxt='—',rc='none',badge='';
    if(r.state==='ok'){
      costTxt=r.cost.toFixed(1)+'円';
-     const price=Number(it.price)||0;
+     const price=exTaxPrice(it)||0;
      rateTxt=price?(r.cost/price*100).toFixed(1)+'％':'—';
      rc=rateClass(r.cost,price);
    }else if(r.state==='missing'){
@@ -278,11 +301,12 @@ function render(){
    }else if(r.state==='unpriced'){
      badge=`<span class="badge missing">単価未登録: ${esc(r.ingredient)}</span>`;
    }
+   const priceLabel=it.isLunch?'売価(税込)':'売価(税抜)';
    return `<div class="row" data-code="${esc(it.code)}">
      <div class="name"><div class="n">${esc(it.name)}</div><div class="c">${esc(it.category||'')}</div></div>
      ${badge}
      <div class="nums">
-       <div class="price">売価 ${it.price!=null?Number(it.price).toLocaleString()+'円':'—'}</div>
+       <div class="price">${priceLabel} ${it.price!=null?Number(it.price).toLocaleString()+'円':'—'}</div>
        <div class="cost">原価 ${costTxt}</div>
        <div class="rate ${rc}">${rateTxt}</div>
      </div>
@@ -298,7 +322,7 @@ function openModal(code){
  const r=itemRecipes[code];
  const stale=!!(r&&r.forName&&r.forName!==it.name);
  $('mName').textContent=it.name;
- $('mMeta').textContent=`${it.category||''}　売価(税抜) ${it.price!=null?Number(it.price).toLocaleString()+'円':'—'}`;
+ $('mMeta').textContent=`${it.category||''}　${it.isLunch?'売価(税込)':'売価(税抜)'} ${it.price!=null?Number(it.price).toLocaleString()+'円':'—'}`;
  $('mWarn').hidden=!stale;
  if(stale)$('mWarn').textContent=`この番号は以前「${r.forName}」として登録されていました。品名が変わっているため、材料を確認・登録し直してください。`;
  const ings=(r&&!stale&&Array.isArray(r.ingredients)&&r.ingredients.length)?r.ingredients:(stale?[]:[{name:'',qty:'',unit:'g'}]);
@@ -362,7 +386,8 @@ function updateSummary(){
    if(c==null){ok=false;missing=ing.name;continue;}
    total+=c;
  }
- const price=it?Number(it.price)||0:0;
+ const price=it?(exTaxPrice(it)||0):0;
+ $('mPriceLabel').textContent=it&&it.isLunch?'売価(税込)':'売価(税抜)';
  $('mPrice').textContent=it&&it.price!=null?Number(it.price).toLocaleString()+'円':'—';
  if(!ings.length){$('mCost').textContent='—';$('mRate').textContent='—';$('mRate').className='val';return;}
  if(!ok){$('mCost').textContent=missing?`単価未登録(${missing})`:'—';$('mRate').textContent='—';$('mRate').className='val';return;}
@@ -430,7 +455,7 @@ $('saveBtn').onclick=async()=>{
 };
 
 ['searchInput'].forEach(id=>$(id).addEventListener('input',render));
-['catFilter','typeFilter'].forEach(id=>$(id).addEventListener('change',render));
+['catFilter','typeFilter','recipeFilter'].forEach(id=>$(id).addEventListener('change',render));
 $('showHidden').addEventListener('change',render);
 
 (function boot(){
